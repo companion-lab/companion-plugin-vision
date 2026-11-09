@@ -1,0 +1,10 @@
+{
+  "id": "vision",
+  "name": "Vision",
+  "version": "0.1.0",
+  "description": "Screen, camera and ambient audio capture for the companion: live streams in a Vision settings tab plus capture_screen / capture_camera / listen tools the avatar can call.",
+  "abi": 2,
+  "permissions": ["storage", "events", "tools", "screen", "camera", "microphone"],
+  "frontend": { "entry": "frontend.js" },
+  "backend": { "library": "libvision_backend.dylib" }
+}
