@@ -8,7 +8,7 @@
 
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::msg_send;
@@ -38,6 +38,19 @@ const PIXEL_FORMAT_420V: u32 = 0x3432_3076; // '420v' — NV12 video range
 /// encoded — surfaced so a wrong-format delivery can never be silent again.
 static REJECT_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
 static ENCODED_FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Set once the delegate has seen and logged its first frame's format.
+static DELIVERED_FORMAT_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// ASCII FourCC tag of a pixel-format code (e.g. 0x3276_7579 -> "2vuy"); the
+/// hex fallback only shows up in diagnostics for non-ASCII codes.
+fn fourcc(code: u32) -> String {
+    let bytes = code.to_be_bytes();
+    if bytes.iter().all(|c| c.is_ascii_graphic()) {
+        String::from_utf8_lossy(&bytes).into_owned()
+    } else {
+        format!("{code:#x}")
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CameraConfig {
@@ -95,6 +108,16 @@ objc2::define_class!(
                 if !base.is_null() && width > 0 && height > 0 {
                     let ivars = self.ivars();
                     let pixel_format = cv::CVPixelBufferGetPixelFormatType(pixel);
+                    // Once per process: name the format the camera actually
+                    // delivers, so encode-path mysteries are diagnosable from
+                    // stderr alone.
+                    if !DELIVERED_FORMAT_LOGGED.swap(true, Ordering::Relaxed) {
+                        eprintln!(
+                            "[vision] camera delivered first frame: format \
+{pixel_format:#010x} ('{}'), {width}x{height} stride {stride}",
+                            fourcc(pixel_format)
+                        );
+                    }
                     // Dispatch on the format the camera actually delivers:
                     // 'BGRA' when available, else the NV12 biplanar native
                     // format ('420f' full range / '420v' video range).
@@ -423,6 +446,31 @@ impl CameraStreams {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+    use objc2_core_media::CMFormatDescription;
+
+    // Diagnostics helper: extensions dict of a port's format description,
+    // rendered as its CF description string (keys + values). Declared here
+    // so the probe needs no extra crates beyond core-foundation.
+    extern "C" {
+        fn CFCopyDescription(cf: *const std::ffi::c_void) -> *const std::ffi::c_void;
+    }
+
+    fn log_port_format(i: usize, fd: &CMFormatDescription) {
+        let sub = unsafe { fd.media_sub_type() };
+        eprintln!("[vision] port {i}: format {sub:#010x} ('{}')", fourcc(sub));
+        if let Some(exts) = unsafe { fd.extensions() } {
+            let desc = unsafe {
+                CFCopyDescription(&*exts as *const _ as *const std::ffi::c_void)
+            };
+            if desc.is_null() {
+                return;
+            }
+            let text = unsafe { CFString::wrap_under_create_rule(desc as *const _) };
+            eprintln!("[vision] port {i} extensions: {}", text.to_string());
+        }
+    }
 
     /// No permission gate: macOS delivers black frames to un-permitted
     /// processes. One frame through session → delegate → JPEG proves the
@@ -445,6 +493,18 @@ mod tests {
         // delivers no frames at all to un-permitted processes).
         assert!(streams.running(), "session did not start");
 
+        // Ground truth for format/range: the input port's format description
+        // is what the device will deliver to the data output. Neither needs
+        // camera frames (nor a TCC grant) to read, so this runs everywhere.
+        let ports = unsafe { streams.input.as_ref().expect("input").ports() };
+        for (i, fd) in ports
+            .iter()
+            .filter_map(|p| unsafe { p.formatDescription() })
+            .enumerate()
+        {
+            log_port_format(i, &fd);
+        }
+
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let mut frame = None;
         while std::time::Instant::now() < deadline {
@@ -458,6 +518,12 @@ mod tests {
         match frame {
             Some(frame) => {
                 assert_eq!(&frame.jpeg[..3], &[0xFF, 0xD8, 0xFF], "JPEG magic");
+                // Dump the frame next to the temp dir for color inspection:
+                // cargo test --nocapture, then open the printed path.
+                let dump = std::env::temp_dir().join("vision-camera-frame.jpg");
+                if std::fs::write(&dump, &frame.jpeg).is_ok() {
+                    eprintln!("camera frame dumped to {}", dump.display());
+                }
                 eprintln!("camera frame OK: {}x{}", frame.width, frame.height);
             }
             None => eprintln!(
