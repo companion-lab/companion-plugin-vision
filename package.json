@@ -5,6 +5,6 @@
   "description": "Vision feature plugin for the Companion app: screen, camera and ambient audio capture exposed as tools (macOS-native ScreenCaptureKit/AVFoundation backend).",
   "author": "Companion Lab",
   "dependencies": {
-    "@companion-lab/plugin": "^0.3.1"
+    "@companion-lab/plugin": "^0.3.2"
   }
 }
