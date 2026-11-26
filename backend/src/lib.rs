@@ -272,25 +272,45 @@ impl VisionBackend {
     }
 
     fn tool_capture_screen(&self, args: &Value) -> Result<Value, String> {
+        let display_id = args["display_id"].as_u64().map(|v| v as u32).unwrap_or(0);
+        let max_width = args["max_width"]
+            .as_u64()
+            .map(|v| (v as u32).clamp(320, 2560))
+            .unwrap_or(TOOL_SCREEN_CONFIG.max_width);
         let mut s = self.streams.lock().unwrap_or_else(|e| e.into_inner());
-        if !s.screen.screen_running() {
-            let cfg = ScreenConfig {
-                max_width: args["max_width"]
-                    .as_u64()
-                    .map(|v| (v as u32).clamp(320, 2560))
-                    .unwrap_or(TOOL_SCREEN_CONFIG.max_width),
-                ..TOOL_SCREEN_CONFIG
-            };
+        // Restart when the running stream would answer from another display:
+        // the tool must not hand back frames of a display that was not asked
+        // for. Same display keeps the stream as-is (the settings tab's
+        // stream, with the user's fps/max_width, keeps running).
+        let running_cfg = s.screen.screen_config();
+        if !s.screen.screen_running() || (display_id != 0 && display_id != running_cfg.display_id) {
             s.screen
-                .start_screen(cfg)
+                .start_screen(ScreenConfig { display_id, max_width, ..TOOL_SCREEN_CONFIG })
                 .map_err(|e| format!("screen capture failed to start: {e}"))?;
         }
         let frame = Self::wait_for_frame(|| s.screen.screen_frame(), 2_000)
             .ok_or("No screen frame captured yet (stream may still be starting)")?;
-        let text = format!(
-            "Screen captured ({}x{}).",
-            frame.width, frame.height
-        );
+        // Display geometry in points (the coordinate space AX frames and
+        // CGEvents use). Consumers driving the screen (e.g. the computer-use
+        // plugin, via its capability call with coords_hint) need the scale
+        // to convert image pixel coordinates into screen points.
+        let source_display = frame
+            .source_id
+            .strip_prefix("display:")
+            .and_then(|id| id.parse::<u32>().ok())
+            .unwrap_or(display_id);
+        let (points_w, points_h) = capture::screen::display_point_size(source_display);
+        let scale = if frame.width > 0 { points_w / frame.width as f64 } else { 1.0 };
+        let text = if args["coords_hint"].as_bool().unwrap_or(false) {
+            format!(
+                "Screenshot captured: {}x{} px image of a {:.0}x{:.0} point display. \
+Coordinates for the click/scroll tools are in SCREEN POINTS (top-left origin): \
+multiply image pixel coordinates by {:.2} to convert.",
+                frame.width, frame.height, points_w, points_h, scale
+            )
+        } else {
+            format!("Screen captured ({}x{}).", frame.width, frame.height)
+        };
         Ok(Self::media_envelope(text, Some(Self::frame_json(&frame)), None))
     }
 
@@ -510,6 +530,10 @@ or any task that needs to know what is currently visible on the display."
                 input_schema: json!({
                     "type": "object",
                     "properties": {
+                        "display_id": {
+                            "type": "number",
+                            "description": "Optional display id (0 = main display)"
+                        },
                         "max_width": {
                             "type": "number",
                             "description": "Optional screenshot max width in pixels (320-2560)"

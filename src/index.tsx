@@ -659,6 +659,20 @@ function VisionSection({ ctx }: { ctx: PluginContext }) {
 export default definePlugin((ctx: PluginContext) => {
   ctx.log.info("activating vision plugin");
 
+  // Publish the capture capability for other plugins (e.g. computer-use's
+  // screenshot tool). Thin proxy over the backend's on-demand tool methods;
+  // results are the shared companion_media envelopes, so consumers parse
+  // them like any tool result. The capability prefix rule ("vision.") makes
+  // this name un-spoofable.
+  ctx.capabilities?.provide("vision.capture", {
+    description: "Screen, camera and ambient audio capture (companion_media envelopes).",
+    methods: {
+      screen: (payload?: unknown) => ctx.backend.call("capture_screen", payload ?? {}),
+      camera: (payload?: unknown) => ctx.backend.call("capture_camera", payload ?? {}),
+      listen: (payload?: unknown) => ctx.backend.call("listen", payload ?? {}),
+    },
+  });
+
   ctx.settings.registerTab({
     id: "vision",
     label: "Vision",

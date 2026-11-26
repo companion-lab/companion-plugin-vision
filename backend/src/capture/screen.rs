@@ -56,6 +56,50 @@ pub(crate) mod cv {
     pub const LOCK_READ_ONLY: u32 = 0x0000_0001; // kCVPixelBufferLock_ReadOnly
 }
 
+// --- Display geometry (global point space, for the coordinate hint) ---
+//
+// The point size (not pixel size) is the coordinate space AX frames and
+// CGEvents use; consumers of captured frames (e.g. the computer-use plugin)
+// need it to map image pixel coordinates onto screen coordinates.
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C-unwind" {
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayBounds(display: u32) -> CGRect;
+}
+
+/// Size of a display in points. `0` resolves to the main display, matching
+/// `pick_display`'s handling of `display_id: 0`.
+pub fn display_point_size(display_id: u32) -> (f64, f64) {
+    // SAFETY: plain CoreGraphics geometry reads.
+    unsafe {
+        let id = if display_id == 0 { CGMainDisplayID() } else { display_id };
+        let bounds = CGDisplayBounds(id);
+        (bounds.size.width, bounds.size.height)
+    }
+}
+
 // --- Audio sample-buffer extraction (own repr(C) list: matches the
 // CoreAudio layout, allows up to stereo non-interleaved buffers) ---
 #[repr(C)]
