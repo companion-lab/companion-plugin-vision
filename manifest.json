@@ -1,7 +1,7 @@
 {
   "id": "vision",
   "name": "Vision",
-  "version": "0.5.1",
+  "version": "0.7.3",
   "description": "Screen, camera and ambient audio capture for the companion: live streams in a Vision settings tab plus capture_screen / capture_camera / listen tools the avatar can call.",
   "abi": 3,
   "permissions": [
