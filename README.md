@@ -54,7 +54,13 @@ backend/
 
 ## Build
 
+The `companion-cli` CLI ([npm](https://www.npmjs.com/package/companion-cli),
+install with `npm install -g companion-cli`) bundles the frontend
+(and builds the Rust backend when present) into a zip importable via the app's
+**Settings → Plugins → Import plugin…**:
+
 ```bash
-node app/scripts/build-plugin.mjs plugin-repos/companion-plugin-vision --backend --out plugins/vision
+cd companion-plugin-vision
+companion-cli build .   # -> dist/vision-<version>.zip
 cargo test --release   # in backend/: unit + ABI smoke + live capture
 ```
