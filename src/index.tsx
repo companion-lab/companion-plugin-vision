@@ -667,9 +667,16 @@ export default definePlugin((ctx: PluginContext) => {
   ctx.capabilities?.provide("vision.capture", {
     description: "Screen, camera and ambient audio capture (companion_media envelopes).",
     methods: {
-      screen: (payload?: unknown) => ctx.backend.call("capture_screen", payload ?? {}),
-      camera: (payload?: unknown) => ctx.backend.call("capture_camera", payload ?? {}),
-      listen: (payload?: unknown) => ctx.backend.call("listen", payload ?? {}),
+      // ctx.backend.call routes by method NAME; capture is a backend TOOL, so
+      // it lives under the "tool" convention ({name, args}) — same shape the
+      // settings' runTool uses. Calling "capture_screen" directly reached the
+      // backend's unknown-method arm and always failed.
+      screen: (payload?: unknown) =>
+        ctx.backend.call("tool", { name: "capture_screen", args: payload ?? {} }),
+      camera: (payload?: unknown) =>
+        ctx.backend.call("tool", { name: "capture_camera", args: payload ?? {} }),
+      listen: (payload?: unknown) =>
+        ctx.backend.call("tool", { name: "listen", args: payload ?? {} }),
     },
   });
 
