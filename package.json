@@ -1,6 +1,6 @@
 {
   "name": "companion-plugin-vision",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "private": true,
   "description": "Vision feature plugin for the Companion app: screen, camera and ambient audio capture exposed as tools (macOS-native ScreenCaptureKit/AVFoundation backend).",
   "author": "Companion Lab",
