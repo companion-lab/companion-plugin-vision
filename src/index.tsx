@@ -686,6 +686,9 @@ export default definePlugin((ctx: PluginContext) => {
       // this plugin's settings tab, so streaming consumers follow the same
       // settings instead of keeping their own copy.
       screenConfig: () => ctx.backend.call("vision.status"),
+      // Release the screen stream a streaming consumer started (the
+      // backend keeps running streams alive between tool calls otherwise).
+      stopScreen: () => ctx.backend.call("vision.stop_screen"),
     },
   });
 

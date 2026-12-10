@@ -1,6 +1,6 @@
 [package]
 name = "vision-backend"
-version = "0.7.4"
+version = "0.7.5"
 description = "Vision feature plugin backend for companion-tauri (screen/camera/audio capture)"
 authors = ["Companion Lab"]
 license = "MIT"

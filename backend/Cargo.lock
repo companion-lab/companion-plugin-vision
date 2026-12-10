@@ -1085,7 +1085,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "vision-backend"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "base64",
  "block2",
