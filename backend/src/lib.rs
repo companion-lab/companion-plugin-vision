@@ -277,15 +277,24 @@ impl VisionBackend {
             .as_u64()
             .map(|v| (v as u32).clamp(320, 2560))
             .unwrap_or(TOOL_SCREEN_CONFIG.max_width);
+        // Callers streaming frames (e.g. the chat panel feeding a Live
+        // session) ask for their own rate; the stream fps is fixed at start.
+        let fps = args["fps"]
+            .as_u64()
+            .map(|v| (v as u32).clamp(1, 10))
+            .unwrap_or(TOOL_SCREEN_CONFIG.fps);
         let mut s = self.streams.lock().unwrap_or_else(|e| e.into_inner());
-        // Restart when the running stream would answer from another display:
-        // the tool must not hand back frames of a display that was not asked
-        // for. Same display keeps the stream as-is (the settings tab's
-        // stream, with the user's fps/max_width, keeps running).
+        // Restart when the running stream would answer from another display
+        // or at another rate: the tool must not hand back frames that do not
+        // match the request. Same display + fps keeps the stream as-is (the
+        // settings tab's stream keeps running).
         let running_cfg = s.screen.screen_config();
-        if !s.screen.screen_running() || (display_id != 0 && display_id != running_cfg.display_id) {
+        if !s.screen.screen_running()
+            || (display_id != 0 && display_id != running_cfg.display_id)
+            || fps != running_cfg.fps
+        {
             s.screen
-                .start_screen(ScreenConfig { display_id, max_width, ..TOOL_SCREEN_CONFIG })
+                .start_screen(ScreenConfig { display_id, max_width, fps })
                 .map_err(|e| format!("screen capture failed to start: {e}"))?;
         }
         let frame = Self::wait_for_frame(|| s.screen.screen_frame(), 2_000)
@@ -537,6 +546,10 @@ or any task that needs to know what is currently visible on the display."
                         "max_width": {
                             "type": "number",
                             "description": "Optional screenshot max width in pixels (320-2560)"
+                        },
+                        "fps": {
+                            "type": "number",
+                            "description": "Optional screen stream frame rate, 1-10 (default 2)"
                         }
                     }
                 }),

@@ -677,6 +677,15 @@ export default definePlugin((ctx: PluginContext) => {
         ctx.backend.call("tool", { name: "capture_camera", args: payload ?? {} }),
       listen: (payload?: unknown) =>
         ctx.backend.call("tool", { name: "listen", args: payload ?? {} }),
+      // Latest buffered screen frame, immediate (no 2 s fresh-frame wait):
+      // consumers streaming video into a Live session poll this at ~1 fps.
+      // Returns the frame JSON directly, or { empty: true } while the
+      // screen stream is not running.
+      latest: () => ctx.backend.call("vision.get_screen_frame"),
+      // Screen stream configuration (fps / max_width / display) as set in
+      // this plugin's settings tab, so streaming consumers follow the same
+      // settings instead of keeping their own copy.
+      screenConfig: () => ctx.backend.call("vision.status"),
     },
   });
 
