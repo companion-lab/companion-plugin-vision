@@ -25,6 +25,19 @@ use capture::Frame;
 /// Defaults for tool-triggered captures (streams started explicitly from the
 /// settings tab carry their own config).
 const TOOL_SCREEN_CONFIG: ScreenConfig = ScreenConfig { display_id: 0, fps: 2, max_width: 1280 };
+
+/// Output width for screen frames. With `points` the display's point width is
+/// used so one image pixel is one screen point (the space mouse tools use);
+/// otherwise the caller's `max_width` applies.
+fn resolve_screen_width(points_w: f64, max_width: Option<u32>, points: bool) -> u32 {
+    if points && points_w >= 320.0 {
+        (points_w.round() as u32).clamp(320, 2560)
+    } else {
+        max_width
+            .map(|v| v.clamp(320, 2560))
+            .unwrap_or(TOOL_SCREEN_CONFIG.max_width)
+    }
+}
 const TOOL_CAMERA_CONFIG: CameraConfig = CameraConfig { device_id: String::new(), fps: 10, max_width: 640 };
 const TOOL_LISTEN_SECONDS: u32 = 10;
 /// A frame counts as "fresh" when younger than this.
@@ -273,10 +286,15 @@ impl VisionBackend {
 
     fn tool_capture_screen(&self, args: &Value) -> Result<Value, String> {
         let display_id = args["display_id"].as_u64().map(|v| v as u32).unwrap_or(0);
-        let max_width = args["max_width"]
-            .as_u64()
-            .map(|v| (v as u32).clamp(320, 2560))
-            .unwrap_or(TOOL_SCREEN_CONFIG.max_width);
+        // `points: true` asks for frames in the display's point space, so a
+        // coordinate read off a frame maps 1:1 to the screen points the mouse
+        // tools use (no scale arithmetic for the model to get wrong).
+        let (points_w, _) = capture::screen::display_point_size(display_id);
+        let max_width = resolve_screen_width(
+            points_w,
+            args["max_width"].as_u64().map(|v| v as u32),
+            args["points"].as_bool().unwrap_or(false),
+        );
         // Callers streaming frames (e.g. the chat panel feeding a Live
         // session) ask for their own rate; the stream fps is fixed at start.
         let fps = args["fps"]
@@ -607,6 +625,17 @@ export_plugin!(VisionBackend::new());
 mod tests {
     use super::*;
     use crate::encode;
+
+    #[test]
+    fn screen_width_follows_points_when_requested() {
+        assert_eq!(resolve_screen_width(1710.0, Some(1280), true), 1710);
+        assert_eq!(resolve_screen_width(1710.0, None, true), 1710);
+        // Without the flag the caller's width wins.
+        assert_eq!(resolve_screen_width(1710.0, Some(1280), false), 1280);
+        assert_eq!(resolve_screen_width(1710.0, None, false), 1280);
+        // Unknown/absurd geometry falls back to the requested width.
+        assert_eq!(resolve_screen_width(0.0, Some(960), true), 960);
+    }
 
     /// The media envelope keeps its shape whether or not media is present —
     /// the chat plugin's parser keys off the top-level `companion_media`.
