@@ -100,6 +100,33 @@ pub fn display_point_size(display_id: u32) -> (f64, f64) {
     }
 }
 
+/// Where a display sits in the global display coordinate space (points,
+/// top-left origin). `0` resolves to the main display, so `id` is always the
+/// concrete CGDirectDisplayID the geometry belongs to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplayGeometry {
+    pub id: u32,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub fn display_geometry(display_id: u32) -> DisplayGeometry {
+    // SAFETY: plain CoreGraphics geometry reads.
+    unsafe {
+        let id = if display_id == 0 { CGMainDisplayID() } else { display_id };
+        let bounds = CGDisplayBounds(id);
+        DisplayGeometry {
+            id,
+            x: bounds.origin.x,
+            y: bounds.origin.y,
+            width: bounds.size.width,
+            height: bounds.size.height,
+        }
+    }
+}
+
 // --- Audio sample-buffer extraction (own repr(C) list: matches the
 // CoreAudio layout, allows up to stereo non-interleaved buffers) ---
 #[repr(C)]

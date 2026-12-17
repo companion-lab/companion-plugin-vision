@@ -26,6 +26,26 @@ captures. Tool answers use the `companion_media` envelope, which the chat
 plugin converts into `image_url` / `input_audio` content parts for
 OpenAI-compatible omni endpoints (e.g. Ollama serving `lfm3-omni`).
 
+## Plugin capability
+
+Vision owns screen access for other plugins. Its frontend publishes
+`vision.capture` in the webview registry and its backend publishes the same
+name in the host registry, so other backends (e.g. DeskDive's screen
+observation) can reach it through
+`host_call("capabilities", "call", …)`. A publishing backend answers
+`handle("capability_call", {capability, method, payload})`:
+
+| Method | What it does |
+|---|---|
+| `status` | Read-only screen state: running, TCC grant, display geometry (points), current frame size |
+| `screenConfig` | The full `vision.status` object (same shape as the frontend provider's `screenConfig`) |
+| `latest` | Latest buffered frame, or `{empty: true}`; never starts the stream |
+| `screen` | Starts the stream if needed and returns a fresh frame plus display geometry |
+| `stopScreen` | Stops the screen stream |
+
+Because the capability only exists while the Vision plugin is loaded and
+enabled, consumers cannot open the screen when Vision is not there.
+
 ## Permissions
 
 - **Screen recording** — granted via System Settings → Privacy & Security →

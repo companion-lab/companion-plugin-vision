@@ -22,9 +22,20 @@ use capture::camera::{CameraConfig, CameraStreams};
 use capture::screen::{ScreenConfig, ScreenStreams, SystemAudioConfig};
 use capture::Frame;
 
+/// Capability name this backend publishes for other plugins' backends. The
+/// frontend registry uses the same name for its proxy provider, so consumers
+/// see one `vision.capture` surface whichever side they can reach.
+const CAPABILITY: &str = "vision.capture";
+
 /// Defaults for tool-triggered captures (streams started explicitly from the
 /// settings tab carry their own config).
 const TOOL_SCREEN_CONFIG: ScreenConfig = ScreenConfig { display_id: 0, fps: 2, max_width: 1280 };
+
+/// One screen frame plus the display it came from.
+struct GrabbedScreen {
+    frame: Frame,
+    display: capture::screen::DisplayGeometry,
+}
 
 /// Output width for screen frames. With `points` the display's point width is
 /// used so one image pixel is one screen point (the space mouse tools use);
@@ -284,7 +295,10 @@ impl VisionBackend {
         json!({ "companion_media": media })
     }
 
-    fn tool_capture_screen(&self, args: &Value) -> Result<Value, String> {
+    /// Grab a screen frame. `start` allows starting the stream; `reuse`
+    /// keeps an already-running stream's fps instead of restarting it for a
+    /// caller that only wants a frame (capability consumers).
+    fn grab_screen(&self, args: &Value, start: bool, reuse: bool) -> Result<GrabbedScreen, String> {
         let display_id = args["display_id"].as_u64().map(|v| v as u32).unwrap_or(0);
         // `points: true` asks for frames in the display's point space, so a
         // coordinate read off a frame maps 1:1 to the screen points the mouse
@@ -303,30 +317,39 @@ impl VisionBackend {
             .unwrap_or(TOOL_SCREEN_CONFIG.fps);
         let mut s = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         // Restart when the running stream would answer from another display
-        // or at another rate: the tool must not hand back frames that do not
-        // match the request. Same display + fps keeps the stream as-is (the
-        // settings tab's stream keeps running).
+        // or (unless reusing) at another rate: the caller must not get frames
+        // that do not match the request. Same display + fps keeps the stream
+        // as-is (the settings tab's stream keeps running).
+        let running = s.screen.screen_running();
         let running_cfg = s.screen.screen_config();
-        if !s.screen.screen_running()
+        let mismatch = !running
             || (display_id != 0 && display_id != running_cfg.display_id)
-            || fps != running_cfg.fps
-        {
+            || (!reuse && fps != running_cfg.fps);
+        if mismatch {
+            if !start {
+                return Err("screen stream is not running".into());
+            }
             s.screen
                 .start_screen(ScreenConfig { display_id, max_width, fps })
                 .map_err(|e| format!("screen capture failed to start: {e}"))?;
         }
         let frame = Self::wait_for_frame(|| s.screen.screen_frame(), 2_000)
             .ok_or("No screen frame captured yet (stream may still be starting)")?;
-        // Display geometry in points (the coordinate space AX frames and
-        // CGEvents use). Consumers driving the screen (e.g. the computer-use
-        // plugin, via its capability call with coords_hint) need the scale
-        // to convert image pixel coordinates into screen points.
         let source_display = frame
             .source_id
             .strip_prefix("display:")
             .and_then(|id| id.parse::<u32>().ok())
             .unwrap_or(display_id);
-        let (points_w, points_h) = capture::screen::display_point_size(source_display);
+        Ok(GrabbedScreen {
+            frame,
+            display: capture::screen::display_geometry(source_display),
+        })
+    }
+
+    fn tool_capture_screen(&self, args: &Value) -> Result<Value, String> {
+        let grabbed = self.grab_screen(args, true, false)?;
+        let frame = &grabbed.frame;
+        let (points_w, points_h) = (grabbed.display.width, grabbed.display.height);
         let scale = if frame.width > 0 { points_w / frame.width as f64 } else { 1.0 };
         let text = if args["coords_hint"].as_bool().unwrap_or(false) {
             format!(
@@ -338,7 +361,7 @@ multiply image pixel coordinates by {:.2} to convert.",
         } else {
             format!("Screen captured ({}x{}).", frame.width, frame.height)
         };
-        Ok(Self::media_envelope(text, Some(Self::frame_json(&frame)), None))
+        Ok(Self::media_envelope(text, Some(Self::frame_json(frame)), None))
     }
 
     fn tool_capture_camera(&self, args: &Value) -> Result<Value, String> {
@@ -450,6 +473,83 @@ multiply image pixel coordinates by {:.2} to convert.",
         }
     }
 
+    // ------------------------------------------------------------------
+    // Backend capability (`vision.capture`)
+    // ------------------------------------------------------------------
+
+    /// Read-only screen stream state: never starts capture.
+    fn screen_status(&self) -> Value {
+        let s = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = s.screen.screen_config();
+        let display = capture::screen::display_geometry(cfg.display_id);
+        json!({
+            "running": s.screen.screen_running(),
+            "granted": permission::screen_granted(),
+            "display": {
+                "id": display.id,
+                "x": display.x,
+                "y": display.y,
+                "width": display.width,
+                "height": display.height,
+            },
+            "config": {
+                "display_id": cfg.display_id,
+                "fps": cfg.fps,
+                "max_width": cfg.max_width,
+            },
+            "frame": s.screen.screen_frame().map(|f| json!({
+                "width": f.width,
+                "height": f.height,
+                "source_id": f.source_id,
+                "captured_at_ms": f.captured_at_ms,
+            })),
+        })
+    }
+
+    /// Answer a capability call routed by the host:
+    /// `{"capability", "method", "payload"}`. The vision frontend publishes
+    /// the same name in the webview registry; this is the backend half other
+    /// plugins' backends reach through `host_call("capabilities", "call")`.
+    fn capability_call(&self, payload: &Value) -> Result<Value, String> {
+        let capability = payload["capability"].as_str().unwrap_or_default();
+        if capability != CAPABILITY {
+            return Err(format!("unknown capability: {capability}"));
+        }
+        let method = payload["method"].as_str().unwrap_or_default();
+        let args = payload.get("payload").cloned().unwrap_or(Value::Null);
+        match method {
+            "status" => Ok(self.screen_status()),
+            // Same shape as the frontend provider's screenConfig: the full
+            // vision.status object (the screen part is what consumers read).
+            "screenConfig" => self.status(),
+            "latest" => {
+                let s = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+                match s.screen.screen_frame() {
+                    Some(frame) => Ok(Self::frame_json(&frame)),
+                    None => Ok(json!({ "empty": true, "running": s.screen.screen_running() })),
+                }
+            }
+            "screen" => {
+                let grabbed = self.grab_screen(&args, true, true)?;
+                let mut out = Self::frame_json(&grabbed.frame);
+                out["display"] = json!({
+                    "id": grabbed.display.id,
+                    "x": grabbed.display.x,
+                    "y": grabbed.display.y,
+                    "width": grabbed.display.width,
+                    "height": grabbed.display.height,
+                });
+                Ok(out)
+            }
+            "stopScreen" => {
+                let mut s = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+                s.screen.stop_screen();
+                Ok(json!({ "streaming": false }))
+            }
+            other => Err(format!("unknown {CAPABILITY} method: {other}")),
+        }
+    }
+
     fn start_audio(&self, payload: &Value) -> Result<Value, String> {
         let mut s = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = json!({});
@@ -489,13 +589,26 @@ fn now_ms() -> u64 {
 
 impl Plugin for VisionBackend {
     fn init(&mut self, ctx: PluginCtx) -> Result<(), String> {
+        // Publish the backend half of `vision.capture` so other plugins'
+        // backends (DeskDive's screen observation) can get frames through
+        // this plugin instead of opening the screen themselves.
+        let published = ctx.host_call(
+            "capabilities",
+            "provide",
+            &json!({ "name": CAPABILITY }),
+        );
         *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+        match published {
+            Ok(_) => self.log(&format!("published capability {CAPABILITY}")),
+            Err(e) => self.log(&format!("could not publish {CAPABILITY}: {e}")),
+        }
         self.log("vision backend ready (screen/camera/audio capture)");
         Ok(())
     }
 
     fn handle(&mut self, method: &str, payload: Value) -> Result<Value, String> {
         match method {
+            "capability_call" => self.capability_call(&payload),
             "vision.status" => self.status(),
             "vision.list_displays" => self.list_displays(),
             "vision.list_cameras" => self.list_cameras(),
@@ -680,5 +793,35 @@ mod tests {
     fn resample_and_wav_helpers_wired() {
         let down = encode::resample_to_rate(&[0.0, 1.0], 48_000, 16_000);
         assert!(!down.is_empty());
+    }
+
+    /// The backend capability is the surface other plugins' backends use:
+    /// status must answer without starting capture, and wrong names/methods
+    /// must fail loudly instead of silently returning nothing.
+    #[test]
+    fn capability_status_is_read_only_and_validates_names() {
+        let backend = VisionBackend::new();
+        let status = backend
+            .capability_call(&json!({
+                "capability": "vision.capture",
+                "method": "status",
+                "payload": null
+            }))
+            .unwrap();
+        assert!(status.get("running").is_some());
+        assert!(status["display"]["width"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(status["config"].is_object());
+
+        let latest = backend
+            .capability_call(&json!({ "capability": "vision.capture", "method": "latest" }))
+            .unwrap();
+        assert_eq!(latest["empty"], true);
+
+        assert!(backend
+            .capability_call(&json!({ "capability": "other.capture", "method": "status" }))
+            .is_err());
+        assert!(backend
+            .capability_call(&json!({ "capability": "vision.capture", "method": "nope" }))
+            .is_err());
     }
 }
